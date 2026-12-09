@@ -28,6 +28,8 @@ The notebook creates an MLflow parent run and a nested run for each Rustuna tria
 
 The [batch inference template](templates/scheduled_batch_inference.py) scores a selected model version and appends rows to a shared Unity Catalog inference table with model, run, source, job, and time identifiers.
 
+The [scheduled training template](templates/scheduled_training.py) checks the latest complete batch drift result before retraining. It logs an MLflow gate decision, trains for critical drift or a missing first model, and skips a healthy run without registering a new version.
+
 ## Local checks
 
 ```bash

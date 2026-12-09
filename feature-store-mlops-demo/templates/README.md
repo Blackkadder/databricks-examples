@@ -11,6 +11,10 @@ These templates show a weekly serverless training job and a weekly batch inferen
 
 The example schedules training Monday at 09:00 and batch inference Monday at 10:00 in `America/New_York`. The jobs are independent. Batch inference pins the current `Challenger` version at its own start time, so a late training run may cause it to score the previous version. Use an explicit task dependency when a same-cycle model is required.
 
+## Drift-gated retraining
+
+Before loading training features, the scheduled training notebook checks the latest batch drift metrics for the current `Challenger` version in `monitoring_metrics`. It requires at least 30 scored rows and a complete set of PSI, null-rate, and score-rate-shift metrics within the previous 14 days. A critical metric triggers retraining; healthy, missing, or incomplete evidence skips training. If no `Challenger` exists, the notebook trains a bootstrap model. Every decision gets its own MLflow gate run with the reason and source batch run ID. A skip exits the notebook successfully without registering another model version. The gate uses a 14-day lookback because inference is weekly; a shorter alert window would miss the previous batch at the next training time.
+
 ## Logged evidence
 
 Training logs the YAML hash and artifact, feature and label Delta versions, library and wheel identifiers, an MLflow dataset digest, a feature manifest with names, types, and lookup keys, model signature, held-out metrics, and a UC `Challenger` version. Each Rustuna trial appears as a nested MLflow run under the training run, with its parameters and validation AUC. Batch inference logs the resolved model URI, training run ID, input versions, YAML hash, row count, score summary, and observed batch accuracy when labels exist. Every scored batch row is appended to the shared `inference_events` table with model, run, source, job, and time identifiers.

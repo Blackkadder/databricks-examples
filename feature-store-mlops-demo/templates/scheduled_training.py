@@ -16,7 +16,9 @@ from pathlib import Path
 import mlflow
 import mlflow.sklearn
 from databricks.feature_engineering import FeatureEngineeringClient, FeatureLookup
+from mlflow.exceptions import MlflowException
 from mlflow.models import infer_signature
+from mlflow.tracking import MlflowClient
 from pyspark.sql import SparkSession
 from pyspark.sql.types import (
     DoubleType,
@@ -58,6 +60,8 @@ FEATURE_TABLE = f"{PREFIX}.offline_timeseries_features"
 LABEL_TABLE = f"{PREFIX}.training_labels"
 METRIC_TABLE = f"{PREFIX}.monitoring_metrics"
 MODEL_NAME = f"{PREFIX}.{MODEL_SHORT_NAME}"
+DRIFT_LOOKBACK_DAYS = 14
+MIN_BATCH_ROWS = 30
 
 config = load_search_space(CONFIG_PATH)
 if config["trials"] > 3:
@@ -67,9 +71,96 @@ library_version = package_version("ace-ml-demo")
 
 # COMMAND ----------
 
+# The gate checks the latest complete batch-drift result for the current
+# Challenger before loading features. The 14-day lookback covers the prior
+# weekly batch. Missing or incomplete evidence skips retraining.
+spark = SparkSession.builder.getOrCreate()
+mlflow.set_tracking_uri("databricks")
+mlflow.set_registry_uri("databricks-uc")
+mlflow.set_experiment(EXPERIMENT)
+registry = MlflowClient()
+
+
+def decide_retraining(challenger_version: str | None, batch: dict | None, feature_count: int) -> tuple[bool, str]:
+    """Use only complete, recent batch evidence to trigger retraining."""
+    if challenger_version is None:
+        return True, "bootstrap_no_challenger"
+    if batch is None:
+        return False, "no_recent_batch_drift_evidence"
+    if batch["row_count"] < MIN_BATCH_ROWS or batch["metric_count"] < 2 * feature_count + 1:
+        return False, "incomplete_batch_drift_evidence"
+    if batch["critical_count"] > 0:
+        return True, "critical_batch_drift"
+    return False, "no_critical_batch_drift"
+
+
+try:
+    current_challenger = registry.get_model_version_by_alias(MODEL_NAME, "Challenger")
+except MlflowException as exc:
+    if exc.error_code != "RESOURCE_DOES_NOT_EXIST":
+        raise
+    current_challenger = None
+
+drift_source_run_id = None
+critical_drift_count = 0
+warning_drift_count = 0
+if current_challenger is None:
+    current_version = None
+    should_retrain, gate_reason = decide_retraining(None, None, len(config["features"]))
+else:
+    current_version = str(current_challenger.version)
+    if not current_version.isdigit():
+        raise ValueError("Challenger version must be numeric")
+    latest_batch = spark.sql(f"""
+        SELECT run_id, max(monitor_ts) AS latest_ts, max(row_count) AS row_count,
+               count(DISTINCT concat(metric, '|', coalesce(feature, ''))) AS metric_count,
+               sum(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END) AS critical_count,
+               sum(CASE WHEN severity = 'warning' THEN 1 ELSE 0 END) AS warning_count
+        FROM {METRIC_TABLE}
+        WHERE mode = 'batch'
+          AND model_version = '{current_version}'
+          AND metric IN ('psi', 'null_rate', 'score_rate_shift')
+          AND monitor_ts >= current_timestamp() - INTERVAL {DRIFT_LOOKBACK_DAYS} DAYS
+        GROUP BY run_id
+        ORDER BY latest_ts DESC
+        LIMIT 1
+    """).first()
+    if latest_batch is not None:
+        drift_source_run_id = latest_batch.run_id
+        critical_drift_count = int(latest_batch.critical_count)
+        warning_drift_count = int(latest_batch.warning_count)
+    batch_evidence = None if latest_batch is None else {
+        "row_count": int(latest_batch.row_count),
+        "metric_count": int(latest_batch.metric_count),
+        "critical_count": critical_drift_count,
+    }
+    should_retrain, gate_reason = decide_retraining(current_version, batch_evidence, len(config["features"]))
+
+with mlflow.start_run(run_name="scheduled-retraining-drift-gate") as gate_run:
+    gate_run_id = gate_run.info.run_id
+    mlflow.log_params({
+        "current_challenger_version": current_version or "none",
+        "source_batch_run_id": drift_source_run_id or "none",
+        "lookback_days": DRIFT_LOOKBACK_DAYS,
+        "minimum_batch_rows": MIN_BATCH_ROWS,
+        "retraining_decision": "train" if should_retrain else "skip",
+        "decision_reason": gate_reason,
+    })
+    mlflow.log_metrics({
+        "critical_drift_metrics": critical_drift_count,
+        "warning_drift_metrics": warning_drift_count,
+        "retrain": int(should_retrain),
+    })
+    mlflow.set_tags({"run_role": "retraining_gate", "model_name": MODEL_NAME})
+
+if should_retrain:
+    print(f"Retraining triggered: {gate_reason}; gate_run_id={gate_run_id}")
+else:
+    print(f"Retraining skipped: {gate_reason}; gate_run_id={gate_run_id}")
+    dbutils.notebook.exit(f"SKIPPED: {gate_reason}; gate_run_id={gate_run_id}")
+
 # Feature Engineering performs the timestamp-aware join to the UC TIMESERIES
 # table, so a later feature value cannot leak into an earlier training event.
-spark = SparkSession.builder.getOrCreate()
 
 
 def delta_version(table_name: str) -> int:
@@ -114,10 +205,6 @@ if frame.empty or frame[config["features"]].isna().any().any():
     raise ValueError("expected complete point-in-time training rows")
 
 # COMMAND ----------
-
-mlflow.set_registry_uri("databricks-uc")
-mlflow.set_experiment(EXPERIMENT)
-
 
 def log_trial(trial_number: int, params: dict, validation_roc_auc: float) -> None:
     """Track one Rustuna evaluation beneath the active training run."""
@@ -169,6 +256,9 @@ with mlflow.start_run(run_name="ace-ml-demo-scheduled-3-trial-training") as run:
     mlflow.set_tags(
         {
             "demo": "feature-store-mlops-example",
+            "retraining_gate_run_id": gate_run_id,
+            "retraining_gate_reason": gate_reason,
+            "drift_source_run_id": drift_source_run_id or "none",
             "feature_table": FEATURE_TABLE,
             "feature_table_version": str(input_versions[FEATURE_TABLE]),
             "feature_source": f"{FEATURE_TABLE}@v{input_versions[FEATURE_TABLE]}",
@@ -198,6 +288,9 @@ with mlflow.start_run(run_name="ace-ml-demo-scheduled-3-trial-training") as run:
             "features": trained.features,
             "feature_manifest_artifact": "feature_manifest.json",
             "model_name": MODEL_NAME,
+            "retraining_gate_run_id": gate_run_id,
+            "retraining_gate_reason": gate_reason,
+            "drift_source_run_id": drift_source_run_id,
         },
         "training_provenance.json",
     )
