@@ -13,6 +13,6 @@ The example schedules training Monday at 09:00 and batch inference Monday at 10:
 
 ## Logged evidence
 
-Training logs the YAML hash and artifact, feature and label Delta versions, library and wheel identifiers, an MLflow dataset digest, model signature, held-out metrics, and a UC `Challenger` version. Batch inference logs the resolved model URI, training run ID, input versions, YAML hash, row count, score summary, and observed batch accuracy when labels exist. Every scored batch row is appended to the shared `inference_events` table with model, run, source, job, and time identifiers.
+Training logs the YAML hash and artifact, feature and label Delta versions, library and wheel identifiers, an MLflow dataset digest, a feature manifest with names, types, and lookup keys, model signature, held-out metrics, and a UC `Challenger` version. Each Rustuna trial appears as a nested MLflow run under the training run, with its parameters and validation AUC. Batch inference logs the resolved model URI, training run ID, input versions, YAML hash, row count, score summary, and observed batch accuracy when labels exist. Every scored batch row is appended to the shared `inference_events` table with model, run, source, job, and time identifiers.
 
 The notebooks use a small fixed feature list matching `example-project/search_space.yaml` and `tables.example.sql`. Adapt the schema and the batch SQL together when changing that feature contract. Keep model promotion and notification delivery under a separate approval process.

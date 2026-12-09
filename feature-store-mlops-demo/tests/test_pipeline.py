@@ -33,6 +33,16 @@ def test_three_trials_and_batch_inference():
     assert predictions.score.between(0, 1).all()
 
 
+def test_trial_callback_reports_each_completed_evaluation():
+    cfg = load_search_space(ROOT / "example-project" / "search_space.yaml")
+    observed = []
+    result = train(sample_frame(), cfg, trial_callback=lambda number, params, auc: observed.append((number, params, auc)))
+    assert [number for number, _, _ in observed] == [0, 1, 2]
+    assert all(set(params) == {"C", "fit_intercept"} for _, params, _ in observed)
+    assert all(0 <= auc <= 1 for _, _, auc in observed)
+    assert result.metrics["test_roc_auc"] == pytest.approx(max(auc for _, _, auc in observed))
+
+
 def test_drift_alert_is_triggered_by_shifted_features():
     cfg = load_search_space(ROOT / "example-project" / "search_space.yaml")
     result = train(sample_frame(), cfg)

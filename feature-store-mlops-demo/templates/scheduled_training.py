@@ -96,8 +96,14 @@ training_set = FeatureEngineeringClient().create_training_set(
     label=config["label"],
     exclude_columns=["user_id", "event_ts"],
 )
+joined = training_set.load_df()
+feature_types = {
+    field.name: field.dataType.simpleString()
+    for field in joined.schema.fields
+    if field.name in config["features"]
+}
 frame = (
-    training_set.load_df()
+    joined
     .toPandas()
     .sort_values(by=[*config["features"], config["label"]], kind="stable")
     .reset_index(drop=True)
@@ -107,21 +113,48 @@ if any(delta_version(table) != version for table, version in input_versions.item
 if frame.empty or frame[config["features"]].isna().any().any():
     raise ValueError("expected complete point-in-time training rows")
 
-trained = train(frame, config)
-scores = InferencePipeline(trained.model, trained.features).predict_batch(frame)
-batch_positive_rate = float(scores["prediction"].mean())
-
 # COMMAND ----------
 
 mlflow.set_registry_uri("databricks-uc")
 mlflow.set_experiment(EXPERIMENT)
+
+
+def log_trial(trial_number: int, params: dict, validation_roc_auc: float) -> None:
+    """Track one Rustuna evaluation beneath the active training run."""
+    with mlflow.start_run(run_name=f"rustuna-trial-{trial_number + 1:02d}", nested=True):
+        mlflow.log_params(params)
+        mlflow.log_metric("validation_roc_auc", validation_roc_auc)
+        mlflow.set_tags({"run_role": "hyperparameter_trial", "rustuna_trial_number": str(trial_number)})
+
+
 with mlflow.start_run(run_name="ace-ml-demo-scheduled-3-trial-training") as run:
+    trained = train(frame, config, trial_callback=log_trial)
+    scores = InferencePipeline(trained.model, trained.features).predict_batch(frame)
+    batch_positive_rate = float(scores["prediction"].mean())
+    feature_manifest = {
+        "feature_table": FEATURE_TABLE,
+        "feature_table_delta_version": input_versions[FEATURE_TABLE],
+        "lookup_key": "user_id",
+        "timestamp_lookup_key": "event_ts",
+        "feature_timestamp_column": "feature_ts",
+        "label": config["label"],
+        "features": [
+            {
+                "name": name,
+                "spark_type": feature_types[name],
+                "source_column": name,
+                "non_null_rows": int(frame[name].notna().sum()),
+            }
+            for name in trained.features
+        ],
+    }
     mlflow.log_params(
         {
             **trained.best_params,
             "rustuna_trials": trained.trial_count,
             "seed": config.get("seed", 42),
             "feature_columns": ",".join(trained.features),
+            "feature_count": len(trained.features),
         }
     )
     mlflow.log_metrics({**trained.metrics, "batch_positive_rate": batch_positive_rate})
@@ -138,6 +171,7 @@ with mlflow.start_run(run_name="ace-ml-demo-scheduled-3-trial-training") as run:
             "demo": "feature-store-mlops-example",
             "feature_table": FEATURE_TABLE,
             "feature_table_version": str(input_versions[FEATURE_TABLE]),
+            "feature_source": f"{FEATURE_TABLE}@v{input_versions[FEATURE_TABLE]}",
             "label_table": LABEL_TABLE,
             "label_table_version": str(input_versions[LABEL_TABLE]),
             "search_space_sha256": config_hash,
@@ -149,6 +183,7 @@ with mlflow.start_run(run_name="ace-ml-demo-scheduled-3-trial-training") as run:
         }
     )
     mlflow.log_artifact(str(CONFIG_PATH))
+    mlflow.log_dict(feature_manifest, "feature_manifest.json")
     mlflow.log_dict(trained.reference, "reference_profile.json")
     mlflow.log_dict(
         {
@@ -161,6 +196,7 @@ with mlflow.start_run(run_name="ace-ml-demo-scheduled-3-trial-training") as run:
             "training_rows": len(frame),
             "label": config["label"],
             "features": trained.features,
+            "feature_manifest_artifact": "feature_manifest.json",
             "model_name": MODEL_NAME,
         },
         "training_provenance.json",

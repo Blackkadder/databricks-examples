@@ -34,8 +34,17 @@ def _estimator(params: dict, seed: int) -> Pipeline:
     )
 
 
-def train(frame: pd.DataFrame, config: dict) -> TrainingResult:
-    """Train with at most five Rustuna trials, returning a held-out evaluation."""
+def train(
+    frame: pd.DataFrame,
+    config: dict,
+    trial_callback: Callable[[int, dict, float], None] | None = None,
+) -> TrainingResult:
+    """Train with at most five Rustuna trials and report each completed trial.
+
+    The optional callback receives a zero-based trial number, selected
+    hyperparameters, and held-out ROC AUC. A caller can use it to record
+    nested experiment runs without making MLflow a library dependency.
+    """
     features = list(config["features"])
     label = config["label"]
     missing = set(features + [label]) - set(frame.columns)
@@ -57,7 +66,10 @@ def train(frame: pd.DataFrame, config: dict) -> TrainingResult:
         }
         model = _estimator(params, seed)
         model.fit(x_train, y_train)
-        return float(roc_auc_score(y_test, model.predict_proba(x_test)[:, 1]))
+        validation_roc_auc = float(roc_auc_score(y_test, model.predict_proba(x_test)[:, 1]))
+        if trial_callback is not None:
+            trial_callback(int(trial.number), dict(params), validation_roc_auc)
+        return validation_roc_auc
 
     study = rustuna.create_study(direction="maximize")
     trial_count = min(int(config.get("trials", 3)), 5)
