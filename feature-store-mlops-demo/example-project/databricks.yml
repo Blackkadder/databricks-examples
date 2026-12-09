@@ -21,6 +21,7 @@ sync:
   include:
     - run.py
     - batch_inference.py
+    - spark_udf_training.py
     - search_space.yaml
 
 resources:
@@ -65,6 +66,36 @@ resources:
         - environment_key: serverless_env
           spec:
             client: "4"
+            dependencies:
+              - /Volumes/${var.catalog}/${var.schema}/${var.volume}/${var.wheel_filename}
+              - databricks-feature-engineering
+              - mlflow-skinny>=3,<4
+    spark_udf_training:
+      name: Feature store MLOps example - Spark UDF training and scoring
+      max_concurrent_runs: 1
+      queue:
+        enabled: true
+      schedule:
+        quartz_cron_expression: "0 30 9 ? * MON"
+        timezone_id: America/New_York
+        pause_status: PAUSED
+      tasks:
+        - task_key: train_and_score_with_spark_udf
+          notebook_task:
+            notebook_path: ./spark_udf_training.py
+            base_parameters:
+              catalog_name: ${var.catalog}
+              schema_name: ${var.schema}
+              search_space_path: ${workspace.file_path}/search_space.yaml
+              experiment_path: ${var.experiment_path}
+              model_short_name: ${var.model_short_name}
+              job_run_id: "{{job.run_id}}"
+          environment_key: serverless_env
+          timeout_seconds: 3600
+      environments:
+        - environment_key: serverless_env
+          spec:
+            client: "5"
             dependencies:
               - /Volumes/${var.catalog}/${var.schema}/${var.volume}/${var.wheel_filename}
               - databricks-feature-engineering

@@ -8,8 +8,9 @@ A small synthetic example of a configuration-driven ML library. `ace_ml_demo` re
 |---|---|
 | `src/ace_ml_demo/` | Reusable training, inference, monitoring, and Lakebase lookup code |
 | `example-project/search_space.yaml` | Features, label, bounded search, and monitoring thresholds |
-| `example-project/run.py` | Databricks notebook entry point for offline feature store training |
-| `example-project/databricks.yml` | Asset Bundle for training and dependent batch inference |
+| `example-project/run.py` | Point-in-time training through the Feature Engineering API |
+| `example-project/spark_udf_training.py` | Spark SQL point-in-time training and Spark UDF scoring |
+| `example-project/databricks.yml` | Asset Bundle for both training paths and dependent batch inference |
 | `example-project/batch_inference.py` | Notebook for the exact model version returned by training |
 | `scripts/generate_data.py` | Deterministic synthetic data generator for populating a demo |
 | `templates/` | Parameterized serverless training and batch inference notebooks and job settings |
@@ -17,7 +18,7 @@ A small synthetic example of a configuration-driven ML library. `ace_ml_demo` re
 
 ## Train from the offline feature store
 
-For a deployable data scientist project, use the [example Asset Bundle](example-project/README.md). It syncs the training notebook, batch inference notebook, and search space, and installs the shared wheel from a Unity Catalog volume.
+For a deployable data scientist project, use the [example Asset Bundle](example-project/README.md). It syncs both training notebooks, batch inference, and the search space, and installs the shared wheel from a Unity Catalog volume. The two training notebooks use the same model and search space. The second uses a Spark SQL point-in-time join and demonstrates Spark UDF scoring after training.
 
 Create the `offline_timeseries_features` and `training_labels` tables in your Unity Catalog schema, using [the example schema](templates/tables.example.sql) as a starting point. Populate them with authorized data. The feature table has a `TIMESERIES` primary key. `example-project/run.py` uses `FeatureEngineeringClient` to join the latest eligible feature row to each label event.
 
