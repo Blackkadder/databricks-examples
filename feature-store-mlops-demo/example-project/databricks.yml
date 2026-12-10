@@ -16,12 +16,16 @@ variables:
   wheel_filename:
     description: Name of the prebuilt shared library wheel in the volume
     default: ace_ml_demo-0.1.1-py3-none-any.whl
+  online_store_name:
+    description: Lakebase-backed online feature store project
+    default: feature-store-mlops-online
 
 sync:
   include:
     - run.py
     - batch_inference.py
     - spark_udf_training.py
+    - publish_online_features.py
     - search_space.yaml
     - requirements.txt
 
@@ -90,6 +94,41 @@ resources:
               experiment_path: ${var.experiment_path}
               model_short_name: ${var.model_short_name}
               job_run_id: "{{job.run_id}}"
+          environment_key: serverless_env
+          timeout_seconds: 3600
+      environments:
+        - environment_key: serverless_env
+          spec:
+            client: "5"
+            dependencies:
+              - /Volumes/${var.catalog}/${var.schema}/${var.volume}/${var.wheel_filename}
+              - "-r ${workspace.file_path}/requirements.txt"
+    online_feature_lookup_setup:
+      name: Feature store MLOps example - online lookup setup
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: publish_online_features
+          notebook_task:
+            notebook_path: ./publish_online_features.py
+            base_parameters:
+              catalog_name: ${var.catalog}
+              schema_name: ${var.schema}
+              online_store_name: ${var.online_store_name}
+          environment_key: serverless_env
+          timeout_seconds: 2400
+        - task_key: train_feature_aware_model
+          depends_on:
+            - task_key: publish_online_features
+          notebook_task:
+            notebook_path: ./run.py
+            base_parameters:
+              catalog_name: ${var.catalog}
+              schema_name: ${var.schema}
+              search_space_path: ${workspace.file_path}/search_space.yaml
+              experiment_path: ${var.experiment_path}
+              model_short_name: engagement_model_online
+              model_logging: feature_lookup
+              model_alias: OnlineCandidate
           environment_key: serverless_env
           timeout_seconds: 3600
       environments:

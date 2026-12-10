@@ -1,4 +1,4 @@
 # Dependencies for this data science project and its serverless jobs.
 # The shared ace_ml_demo wheel is installed separately from the UC volume.
-databricks-feature-engineering
+databricks-feature-engineering>=0.13.0
 mlflow-skinny>=3,<4
