@@ -1,0 +1,42 @@
+{
+  "name": "Feature store MLOps example - scheduled training",
+  "max_concurrent_runs": 1,
+  "queue": {"enabled": true},
+  "schedule": {
+    "quartz_cron_expression": "0 0 9 ? * MON",
+    "timezone_id": "America/New_York",
+    "pause_status": "PAUSED"
+  },
+  "tasks": [
+    {
+      "task_key": "train_from_project_yaml",
+      "notebook_task": {
+        "notebook_path": "<training-notebook-workspace-path>",
+        "source": "WORKSPACE",
+        "base_parameters": {
+          "catalog_name": "<catalog>",
+          "schema_name": "<schema>",
+          "volume_name": "<volume>",
+          "experiment_path": "<mlflow-experiment-path>",
+          "model_short_name": "engagement_model",
+          "wheel_path": "<volume-wheel-path>"
+        }
+      },
+      "environment_key": "serverless_env",
+      "timeout_seconds": 3600
+    }
+  ],
+  "environments": [
+    {
+      "environment_key": "serverless_env",
+      "spec": {
+        "client": "4",
+        "dependencies": [
+          "<volume-wheel-path>",
+          "databricks-feature-engineering",
+          "mlflow-skinny>=3,<4"
+        ]
+      }
+    }
+  ]
+}

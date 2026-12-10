@@ -1,0 +1,25 @@
+model: logistic_regression
+label: engaged_next_7d
+features:
+  - trips_7d
+  - dwell_minutes_7d
+  - poi_visits_30d
+  - sessions_7d
+  - tenure_days
+trials: 3
+seed: 42
+parameters:
+  C:
+    type: float
+    low: 0.1
+    high: 2.0
+    log: true
+  fit_intercept:
+    type: categorical
+    choices: [true, false]
+monitoring:
+  psi_warning: 0.1
+  psi_critical: 0.25
+  null_rate_critical: 0.05
+  score_rate_shift_critical: 0.2
+  online_feature_age_critical_seconds: 300

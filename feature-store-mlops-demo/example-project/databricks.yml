@@ -1,0 +1,111 @@
+bundle:
+  name: feature_store_mlops_example
+
+variables:
+  catalog:
+    description: Unity Catalog containing the offline feature and label tables
+  schema:
+    description: Schema containing the offline feature and label tables
+  volume:
+    description: UC volume containing the shared ace_ml_demo wheel
+  experiment_path:
+    description: MLflow experiment path for the training and nested trial runs
+  model_short_name:
+    description: Registered model name within the chosen catalog and schema
+    default: engagement_model
+  wheel_filename:
+    description: Name of the prebuilt shared library wheel in the volume
+    default: ace_ml_demo-0.1.1-py3-none-any.whl
+
+sync:
+  include:
+    - run.py
+    - batch_inference.py
+    - spark_udf_training.py
+    - search_space.yaml
+
+resources:
+  jobs:
+    train_and_batch:
+      name: Feature store MLOps example - train and batch
+      max_concurrent_runs: 1
+      queue:
+        enabled: true
+      schedule:
+        quartz_cron_expression: "0 0 9 ? * MON"
+        timezone_id: America/New_York
+        pause_status: PAUSED
+      tasks:
+        - task_key: train_from_offline_features
+          notebook_task:
+            notebook_path: ./run.py
+            base_parameters:
+              catalog_name: ${var.catalog}
+              schema_name: ${var.schema}
+              search_space_path: ${workspace.file_path}/search_space.yaml
+              experiment_path: ${var.experiment_path}
+              model_short_name: ${var.model_short_name}
+          environment_key: serverless_env
+          timeout_seconds: 3600
+        - task_key: batch_inference
+          depends_on:
+            - task_key: train_from_offline_features
+          notebook_task:
+            notebook_path: ./batch_inference.py
+            base_parameters:
+              catalog_name: ${var.catalog}
+              schema_name: ${var.schema}
+              search_space_path: ${workspace.file_path}/search_space.yaml
+              experiment_path: ${var.experiment_path}
+              model_short_name: ${var.model_short_name}
+              model_version: "{{tasks.train_from_offline_features.values.model_version}}"
+              job_run_id: "{{job.run_id}}"
+          environment_key: serverless_env
+          timeout_seconds: 3600
+      environments:
+        - environment_key: serverless_env
+          spec:
+            client: "4"
+            dependencies:
+              - /Volumes/${var.catalog}/${var.schema}/${var.volume}/${var.wheel_filename}
+              - databricks-feature-engineering
+              - mlflow-skinny>=3,<4
+    spark_udf_training:
+      name: Feature store MLOps example - Spark UDF training and scoring
+      max_concurrent_runs: 1
+      queue:
+        enabled: true
+      schedule:
+        quartz_cron_expression: "0 30 9 ? * MON"
+        timezone_id: America/New_York
+        pause_status: PAUSED
+      tasks:
+        - task_key: train_and_score_with_spark_udf
+          notebook_task:
+            notebook_path: ./spark_udf_training.py
+            base_parameters:
+              catalog_name: ${var.catalog}
+              schema_name: ${var.schema}
+              search_space_path: ${workspace.file_path}/search_space.yaml
+              experiment_path: ${var.experiment_path}
+              model_short_name: ${var.model_short_name}
+              job_run_id: "{{job.run_id}}"
+          environment_key: serverless_env
+          timeout_seconds: 3600
+      environments:
+        - environment_key: serverless_env
+          spec:
+            client: "5"
+            dependencies:
+              - /Volumes/${var.catalog}/${var.schema}/${var.volume}/${var.wheel_filename}
+              - databricks-feature-engineering
+              - mlflow-skinny>=3,<4
+
+targets:
+  dev:
+    default: true
+    mode: development
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

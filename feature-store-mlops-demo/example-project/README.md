@@ -1,0 +1,40 @@
+# Example data science project
+
+The project shows two ways to prepare the same offline features and train the same `ace_ml_demo` model with the three-trial Rustuna search in `search_space.yaml`:
+
+| Notebook | Training input | Scoring demonstration |
+|---|---|---|
+| `run.py` | `FeatureEngineeringClient` point-in-time lookup against the UC `TIMESERIES` feature table | Dependent `batch_inference.py` task scores the exact model version returned by training and appends to the shared inference table |
+| `spark_udf_training.py` | Spark SQL point-in-time join of the same UC feature and label tables | Register a separate candidate version, score a Spark DataFrame with `mlflow.pyfunc.spark_udf`, and append results to `inference_events` |
+
+A Spark UDF is a way to apply a trained model to Spark rows. It does not train the estimator. Both notebooks use the shared library and the same five features, label, and YAML search space.
+
+The Spark UDF job uses serverless environment version 5 so its prepared Spark DataFrames can be cached during training and scoring. [DataFrame caching on serverless](https://docs.databricks.com/aws/en/compute/serverless/dataframe-cache) is a Public Preview and must be enabled in the workspace.
+
+The [Databricks Asset Bundle](databricks.yml) syncs the three notebooks and `search_space.yaml` as workspace files. The wheel stays in a Unity Catalog volume. The bundle deploys a train-then-batch job and a separate Spark UDF training/scoring job. Both schedules are paused by default, so a data scientist can inspect and run either option before enabling a weekly schedule.
+
+Build and upload the shared `ace_ml_demo` wheel to your UC volume, then create the offline feature, label, inference, and monitoring tables using [the example schema](../templates/tables.example.sql) as a starting point. With a Databricks CLI profile for your workspace, validate and deploy from this folder:
+
+```bash
+databricks bundle validate -t dev -p YOUR_PROFILE \
+  --var catalog=YOUR_CATALOG --var schema=YOUR_SCHEMA \
+  --var volume=YOUR_VOLUME --var experiment_path=/Shared/YOUR_EXPERIMENT
+databricks bundle deploy -t dev -p YOUR_PROFILE \
+  --var catalog=YOUR_CATALOG --var schema=YOUR_SCHEMA \
+  --var volume=YOUR_VOLUME --var experiment_path=/Shared/YOUR_EXPERIMENT
+databricks bundle run train_and_batch -t dev -p YOUR_PROFILE \
+  --var catalog=YOUR_CATALOG --var schema=YOUR_SCHEMA \
+  --var volume=YOUR_VOLUME --var experiment_path=/Shared/YOUR_EXPERIMENT
+databricks bundle run spark_udf_training -t dev -p YOUR_PROFILE \
+  --var catalog=YOUR_CATALOG --var schema=YOUR_SCHEMA \
+  --var volume=YOUR_VOLUME --var experiment_path=/Shared/YOUR_EXPERIMENT
+```
+
+Set `wheel_filename` if the uploaded wheel has a different version. The bundle passes these notebook parameters:
+
+- `catalog_name` and `schema_name`: where the feature and label tables live
+- `search_space_path`: path of the YAML synced by the bundle
+- `experiment_path`: MLflow experiment for parent and nested trial runs
+- `model_short_name`: registered Unity Catalog model name
+
+Training logs an MLflow dataset digest, feature manifest, input Delta versions, YAML hash, per-trial metrics, held-out metrics, model signature, and fitted model. The `run.py` path assigns the registered version the `Challenger` alias and passes that version to batch inference as a task value. The Spark UDF path uses the separate `SparkUdfCandidate` alias so a comparison run does not replace `Challenger`; its separate MLflow inference run logs probability scores and appends every row to `inference_events` with `mode=spark_udf`. The dependent batch task logs its own MLflow run, writes scored rows to the same table, and writes feature PSI, null rates, and score rate shift to `monitoring_metrics`. Its MLflow run contains the drift report and links to the training reference profile. Set a Databricks SQL alert on critical `monitoring_metrics` rows when configuring alert delivery for a workspace.
