@@ -11,7 +11,7 @@ A Spark UDF is a way to apply a trained model to Spark rows. It does not train t
 
 The Spark UDF job uses serverless environment version 5 so its prepared Spark DataFrames can be cached during training and scoring. [DataFrame caching on serverless](https://docs.databricks.com/aws/en/compute/serverless/dataframe-cache) is a Public Preview and must be enabled in the workspace.
 
-The [Databricks Asset Bundle](databricks.yml) syncs the three notebooks and `search_space.yaml` as workspace files. The wheel stays in a Unity Catalog volume. The bundle deploys a train-then-batch job and a separate Spark UDF training/scoring job. Both schedules are paused by default, so a data scientist can inspect and run either option before enabling a weekly schedule.
+The [Databricks Asset Bundle](databricks.yml) syncs the three notebooks, `search_space.yaml`, and [requirements.txt](requirements.txt) as workspace files. Add project-specific Python packages to `requirements.txt`; both serverless job environments install it. The shared `ace_ml_demo` wheel stays in a Unity Catalog volume and is installed separately. The bundle deploys a train-then-batch job and a separate Spark UDF training/scoring job. Both schedules are paused by default, so a data scientist can inspect and run either option before enabling a weekly schedule.
 
 Build and upload the shared `ace_ml_demo` wheel to your UC volume, then create the offline feature, label, inference, and monitoring tables using [the example schema](../templates/tables.example.sql) as a starting point. With a Databricks CLI profile for your workspace, validate and deploy from this folder:
 

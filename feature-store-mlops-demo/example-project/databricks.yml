@@ -23,6 +23,7 @@ sync:
     - batch_inference.py
     - spark_udf_training.py
     - search_space.yaml
+    - requirements.txt
 
 resources:
   jobs:
@@ -68,8 +69,7 @@ resources:
             client: "4"
             dependencies:
               - /Volumes/${var.catalog}/${var.schema}/${var.volume}/${var.wheel_filename}
-              - databricks-feature-engineering
-              - mlflow-skinny>=3,<4
+              - "-r ${workspace.file_path}/requirements.txt"
     spark_udf_training:
       name: Feature store MLOps example - Spark UDF training and scoring
       max_concurrent_runs: 1
@@ -98,8 +98,7 @@ resources:
             client: "5"
             dependencies:
               - /Volumes/${var.catalog}/${var.schema}/${var.volume}/${var.wheel_filename}
-              - databricks-feature-engineering
-              - mlflow-skinny>=3,<4
+              - "-r ${workspace.file_path}/requirements.txt"
 
 targets:
   dev:
