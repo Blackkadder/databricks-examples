@@ -11,7 +11,31 @@ A Spark UDF is a way to apply a trained model to Spark rows. It does not train t
 
 The Spark UDF job uses serverless environment version 5 so its prepared Spark DataFrames can be cached during training and scoring. [DataFrame caching on serverless](https://docs.databricks.com/aws/en/compute/serverless/dataframe-cache) is a Public Preview and must be enabled in the workspace.
 
-The [Databricks Asset Bundle](databricks.yml) syncs the three notebooks and `search_space.yaml` as workspace files. The wheel stays in a Unity Catalog volume. The bundle deploys a train-then-batch job and a separate Spark UDF training/scoring job. Both schedules are paused by default, so a data scientist can inspect and run either option before enabling a weekly schedule.
+## Automatic online feature lookup
+
+The manual `online_feature_lookup_setup` job publishes the latest row per user from the UC `TIMESERIES` feature table to a Lakebase-backed Databricks Online Feature Store. It creates a separate online store, then trains the same model from the point-in-time training set with `FeatureEngineeringClient.log_model`. This registers `engagement_model_online` with managed feature lookup metadata and the `OnlineCandidate` alias. The normal `Challenger` model and batch jobs remain separate. The initial `TRIGGERED` publish runs when this setup job is run; schedule later updates if freshness is required.
+
+After the setup job succeeds, inspect the synced table and find the registered serving version:
+
+```bash
+databricks database get-synced-database-table \
+  YOUR_CATALOG.YOUR_SCHEMA.offline_timeseries_features_online -p YOUR_PROFILE
+databricks model-versions list \
+  YOUR_CATALOG.YOUR_SCHEMA.engagement_model_online -p YOUR_PROFILE
+```
+
+The table's synchronization state should show no pending update. Deploy and test the `OnlineCandidate` version with [deploy_serving_endpoint.py](deploy_serving_endpoint.py):
+
+```bash
+python3 deploy_serving_endpoint.py \
+  --profile YOUR_PROFILE --endpoint feature-store-mlops-auto-lookup \
+  --model-name YOUR_CATALOG.YOUR_SCHEMA.engagement_model_online \
+  --model-version YOUR_ONLINE_CANDIDATE_VERSION --user-id demo_user_0001
+```
+
+The smoke test sends only `user_id`; Model Serving retrieves the five feature values from the published online table. The directly seeded `mlops_demo.user_features` Postgres table is a separate direct-lookup example and is not the managed online feature table. An online store remains provisioned even when the serving endpoint scales to zero.
+
+The [Databricks Asset Bundle](databricks.yml) syncs the three notebooks, `search_space.yaml`, and [requirements.txt](requirements.txt) as workspace files. Add project-specific Python packages to `requirements.txt`; both serverless job environments install it. The shared `ace_ml_demo` wheel stays in a Unity Catalog volume and is installed separately. The bundle deploys a train-then-batch job and a separate Spark UDF training/scoring job. Both schedules are paused by default, so a data scientist can inspect and run either option before enabling a weekly schedule.
 
 Build and upload the shared `ace_ml_demo` wheel to your UC volume, then create the offline feature, label, inference, and monitoring tables using [the example schema](../templates/tables.example.sql) as a starting point. With a Databricks CLI profile for your workspace, validate and deploy from this folder:
 
@@ -26,6 +50,9 @@ databricks bundle run train_and_batch -t dev -p YOUR_PROFILE \
   --var catalog=YOUR_CATALOG --var schema=YOUR_SCHEMA \
   --var volume=YOUR_VOLUME --var experiment_path=/Shared/YOUR_EXPERIMENT
 databricks bundle run spark_udf_training -t dev -p YOUR_PROFILE \
+  --var catalog=YOUR_CATALOG --var schema=YOUR_SCHEMA \
+  --var volume=YOUR_VOLUME --var experiment_path=/Shared/YOUR_EXPERIMENT
+databricks bundle run online_feature_lookup_setup -t dev -p YOUR_PROFILE \
   --var catalog=YOUR_CATALOG --var schema=YOUR_SCHEMA \
   --var volume=YOUR_VOLUME --var experiment_path=/Shared/YOUR_EXPERIMENT
 ```

@@ -3,6 +3,7 @@
 
 import hashlib
 import re
+import time
 from importlib.metadata import version as package_version
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from ace_ml_demo import load_search_space, train
 
 for name in ("catalog_name", "schema_name", "search_space_path", "experiment_path", "model_short_name"):
     dbutils.widgets.text(name, "")
+dbutils.widgets.dropdown("model_logging", "standard", ["standard", "feature_lookup"])
+dbutils.widgets.text("model_alias", "Challenger")
 
 
 def setting(name: str) -> str:
@@ -37,6 +40,8 @@ catalog = identifier("catalog_name")
 schema = identifier("schema_name")
 experiment = setting("experiment_path")
 model_name = f"{catalog}.{schema}.{identifier('model_short_name')}"
+model_alias = identifier("model_alias")
+model_logging = setting("model_logging")
 feature_table = f"{catalog}.{schema}.offline_timeseries_features"
 label_table = f"{catalog}.{schema}.training_labels"
 config_path = Path(setting("search_space_path"))
@@ -65,7 +70,8 @@ lookup = FeatureLookup(
     timestamp_lookup_key="event_ts",
     feature_names=config["features"],
 )
-training_set = FeatureEngineeringClient().create_training_set(
+fe = FeatureEngineeringClient()
+training_set = fe.create_training_set(
     df=labels,
     feature_lookups=[lookup],
     label=config["label"],
@@ -101,6 +107,7 @@ with mlflow.start_run(run_name="offline-feature-store-training") as parent:
         "search_space_sha256": config_hash,
         "ace_ml_demo_version": library_version,
         "training_pipeline": "feature-engineering-point-in-time",
+        "model_logging": model_logging,
     })
     mlflow.log_dict({
         "features": [
@@ -129,22 +136,56 @@ with mlflow.start_run(run_name="offline-feature-store-training") as parent:
     mlflow.log_metrics(trained.metrics)
     mlflow.log_metrics({f"feature_null_rate_{name}": float(frame[name].isna().mean()) for name in trained.features})
     mlflow.log_dict(trained.reference, "reference_profile.json")
-    example = frame[trained.features].head(5)
+    example = frame[trained.features].head(5).copy()
+    if model_logging == "feature_lookup":
+        # Lakebase returns integral feature values as int64. Keep the raw model
+        # signature wide enough for those values after automatic lookup.
+        for name in trained.features:
+            if feature_types[name] in ("int", "integer", "bigint", "long"):
+                example[name] = example[name].astype("int64")
     signature = infer_signature(example, trained.model.predict(example))
-    logged = mlflow.sklearn.log_model(
-        trained.model,
-        name="engagement_model",
-        input_example=example,
-        signature=signature,
-        registered_model_name=model_name,
-    )
+    if model_logging == "feature_lookup":
+        # Keep the Feature Engineering training set with the model so Model
+        # Serving can fetch the latest published features from the online store.
+        logged = fe.log_model(
+            model=trained.model,
+            artifact_path="engagement_model",
+            flavor=mlflow.sklearn,
+            training_set=training_set,
+            input_example=example,
+            signature=signature,
+            registered_model_name=model_name,
+        )
+    elif model_logging == "standard":
+        logged = mlflow.sklearn.log_model(
+            trained.model,
+            name="engagement_model",
+            input_example=example,
+            signature=signature,
+            registered_model_name=model_name,
+        )
+    else:
+        raise ValueError("model_logging must be standard or feature_lookup")
     version = logged.registered_model_version
+    if version is None and model_logging == "feature_lookup":
+        # Feature Engineering registers the UC model, but its MLflow ModelInfo
+        # may omit registered_model_version. Resolve the version for this run.
+        client = mlflow.MlflowClient()
+        for _ in range(12):
+            matches = [
+                item for item in client.search_model_versions(f"name='{model_name}'")
+                if item.run_id == parent.info.run_id
+            ]
+            if matches:
+                version = max(matches, key=lambda item: int(item.version)).version
+                break
+            time.sleep(5)
     if version is not None:
         mlflow.set_tag("uc_model_version", str(version))
     parent_run_id = parent.info.run_id
 
 if version is None:
     raise RuntimeError("training succeeded but model registration returned no version")
-mlflow.MlflowClient().set_registered_model_alias(model_name, "Challenger", str(version))
+mlflow.MlflowClient().set_registered_model_alias(model_name, model_alias, str(version))
 dbutils.jobs.taskValues.set(key="model_version", value=str(version))
 print(f"MLflow parent run={parent_run_id}; trials={trained.trial_count}; model={model_name} version={version}")
